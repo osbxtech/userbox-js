@@ -2,6 +2,42 @@
 
 All notable changes to `@userbox/cli` are documented in this file.
 
+## [0.1.0-alpha.8] — 2026-12-09
+
+### Added
+- `--backend-only` and `--frontend-only` for `init` and `doctor`, for an app
+  whose frontend and API are separate projects. The backend side gets the API
+  key, `USERBOX_TENANT_ID`, `USERBOX_API_URL` and `@userbox/node`; the
+  frontend side gets the redirect domain, the `NEXT_PUBLIC_*` variables,
+  `APP_ORIGIN`, `@userbox/react` and the auth files. A project whose
+  `package.json` has no frontend framework is treated as backend-only without
+  the flag (it used to fail with `UNSUPPORTED_FRAMEWORK`). The `--json`
+  result of `init` names the side in `side`.
+- `doctor` checks each read scope of the API key (`access:check`,
+  `users:read`, `memberships:read`, `workspaces:read`) and names the
+  `@userbox/node` method each one enables. A missing `access:check` fails as
+  before; a missing read scope warns, and the hint says that scopes cannot be
+  changed after a key is created and to run `init --force` for a new key.
+- `doctor` warns when `<Providers>` in the root layout does not wrap the whole
+  `<body>` content.
+
+### Changed
+- The API key `init` creates also has `users:read`, so `getUser()` works with
+  it. A backend only gets the user's id from the access token; `getUser()` is
+  how it reads the email and name. The scope is read-only. `init` lists the
+  key's scopes with the method each enables, and says that scopes are fixed
+  once a key exists.
+- `init` wraps everything inside `<body>` in the root layout with
+  `<Providers>`, not just `{children}`: a header or footer next to the page
+  content can now use the session hooks. A layout without a single
+  `<body>…</body>` is left alone, and `init` prints where to put
+  `<Providers>`. When an older `init` wrapped only `{children}`, `init` says
+  to move `<Providers>` up.
+
+### Fixed
+- The `Providers` import `init` adds to the layout goes after the last import
+  statement even when that statement spans several lines.
+
 ## [0.1.0-alpha.7] — 2026-11-24
 
 ### Added
