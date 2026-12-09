@@ -59,10 +59,10 @@ describe.skipIf(!integrationEnabled)("integration: @userbox/node against a live 
     expect(denied).toBe(false);
   });
 
-  it("getAuditLogs() refuses the API key with 403 INSUFFICIENT_SCOPE (JWT-only)", async () => {
+  it("getAuditLogs() refuses the API key with 403 CONSOLE_SESSION_REQUIRED (JWT-only)", async () => {
     await expectUserboxError(client.getAuditLogs(), "getAuditLogs() with the API key", {
       status: 403,
-      code: "INSUFFICIENT_SCOPE",
+      code: "CONSOLE_SESSION_REQUIRED",
     });
   });
 

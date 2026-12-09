@@ -30,7 +30,7 @@ The suite discovers ids at run time and needs no other configuration:
 - the user holds `userbox.audit_logs.read` in that tenant only.
 
 `getAuditLogs()` is JWT-only: no API-key scope exists for it. The suite asserts
-that the API key gets `403 INSUFFICIENT_SCOPE` (which also proves the key is
+that the API key gets `403 CONSOLE_SESSION_REQUIRED` (which also proves the key is
 least-privilege) and that the user's own JWT gets `200`.
 
 ## In CI
