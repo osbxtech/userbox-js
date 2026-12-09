@@ -160,6 +160,28 @@ describe("doctor --go-live", () => {
     );
   });
 
+  it("fails an @userbox/react older than alpha.7, which the scaffolded callback needs", async () => {
+    mkdirSync(join(dir, "node_modules", "@userbox", "react"), { recursive: true });
+    writeFileSync(join(dir, "node_modules", "@userbox", "react", "package.json"), JSON.stringify({ version: "1.0.0-alpha.6" }));
+    const { out, result } = capture();
+    await doctor({ ...flags, goLive: false }, out);
+    const doc = result() as { checks: { name: string; status: string; message: string; hint?: string }[] };
+    expect(doc.checks.find((c) => c.name === "@userbox/react")).toMatchObject({
+      status: "fail",
+      message: "1.0.0-alpha.6 is too old",
+      hint: expect.stringContaining("1.0.0-alpha.7 or newer"),
+    });
+  });
+
+  it("passes @userbox/react alpha.7", async () => {
+    mkdirSync(join(dir, "node_modules", "@userbox", "react"), { recursive: true });
+    writeFileSync(join(dir, "node_modules", "@userbox", "react", "package.json"), JSON.stringify({ version: "1.0.0-alpha.7" }));
+    const { out, result } = capture();
+    await doctor({ ...flags, goLive: false }, out);
+    const doc = result() as { checks: { name: string; status: string }[] };
+    expect(doc.checks.find((c) => c.name === "@userbox/react")).toMatchObject({ status: "pass" });
+  });
+
   it("leaves goLive out without the flag", async () => {
     const { out, result } = capture();
     await doctor({ ...flags, goLive: false }, out);

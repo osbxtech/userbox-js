@@ -2,6 +2,18 @@
 
 All notable changes to `@userbox/cli` are documented in this file.
 
+## [0.1.0-alpha.10] — 2026-12-09
+
+### Changed
+- The callback page that `init` writes (`auth/callback/page.tsx`) now sends
+  the user back to the page where sign-in started:
+  `onSuccess={(_s, { redirectTo }) => router.replace(redirectTo)}`. It used
+  to go to `/`. `init` does not rewrite a callback page that already exists.
+- `doctor` requires `@userbox/react` `1.0.0-alpha.7` or newer (was
+  `1.0.0-alpha.4`), the first alpha that passes `{ redirectTo }` to
+  `onSuccess`. `init` installs `@userbox/react@alpha`, which is alpha.7 or
+  newer, so this only affects projects with an older install.
+
 ## [0.1.0-alpha.9] — 2026-12-09
 
 ### Fixed

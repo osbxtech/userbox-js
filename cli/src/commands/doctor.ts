@@ -28,7 +28,12 @@ export interface Check {
   hint?: string;
 }
 
-const MIN = { "@userbox/react": 4, "@userbox/node": 1 } as const;
+/**
+ * Oldest SDK alpha each side supports. `@userbox/react` alpha.7 passes
+ * `{ redirectTo }` to `<UserboxCallback onSuccess>`, which the scaffolded
+ * callback page reads; on an older alpha it would throw after sign-in.
+ */
+const MIN = { "@userbox/react": 7, "@userbox/node": 1 } as const;
 /** First `@userbox/react` alpha with the `environment` provider prop. */
 const REACT_ENVIRONMENT_MIN = 5;
 
