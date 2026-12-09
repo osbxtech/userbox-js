@@ -2,6 +2,24 @@
 
 All notable changes to `@userbox/node` are documented in this file.
 
+## [1.0.0-alpha.3] — 2026-12-09
+
+### Added
+- `UserboxValidationError` (422), a subclass of `UserboxError`, with `fields`
+  (the rejected inputs) and `issues` (`{ field, message, type? }`). Field names
+  are the API's (snake_case, nested inputs joined with dots, e.g.
+  `owner.role`). The rejected input values are never copied into the error.
+
+### Changed
+- A 422 used to throw a plain `UserboxError` with `code: "UNKNOWN_ERROR"` when
+  the API's body had no `code` (schema validation, e.g. a wrong
+  `createWorkspace()` argument). It now throws `UserboxValidationError` with
+  `code: "VALIDATION_ERROR"` and a message that names each invalid input
+  (`Invalid request: owner.role: Field required`). A 422 that carries
+  `{ code, error, field? }` keeps the API's code and message and lists `field`.
+  `instanceof UserboxError` still matches; code that compared `code` with
+  `"UNKNOWN_ERROR"` for a 422 needs to check `VALIDATION_ERROR` instead.
+
 ## [1.0.0-alpha.2] — 2026-11-06
 
 ### Added

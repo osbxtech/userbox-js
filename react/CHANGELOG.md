@@ -5,6 +5,42 @@ All notable changes to `@userbox/react` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.0.0-alpha.7] — 2026-12-09
+
+### Added
+- `useSession()` returns `getToken()`, for a frontend that calls its own API
+  (`Authorization: Bearer ${await getToken()}`). It resolves to a valid access
+  token, refreshing first when the token expires within 30 seconds, or always
+  with `getToken({ forceRefresh: true })` (for example after your API answered
+  401). Concurrent calls share one refresh. It resolves to `null` when the user
+  is signed out, and is stable across renders.
+- `signIn()` and `signUp()` remember the page where sign-in started, or the
+  path passed as `redirectTo`, and `<UserboxCallback>` passes it to
+  `onSuccess(session, { redirectTo })`. Without `onSuccess`, cookie mode
+  navigates there (replacing the callback page in history); memory mode stays
+  on the page and logs why, since a full page load would drop the in-memory
+  session. `redirectTo` must be a same-origin path that starts with a single
+  `/`: an absolute URL, `//host`, a backslash or a control character throws
+  `misconfigured("redirectTo")`, and a stored value is checked again when read
+  (falling back to `/`).
+
+### Changed
+- `<UserboxCallback>` reached with no sign-in result in its URL (opened
+  directly, reloaded, or not redirected by hosted sign-in) reports a
+  `missing_credentials` error that starts with "Nothing to complete" instead of
+  doing nothing. Without `onError`, `<UserboxCallback>` logs its errors with
+  `console.warn` instead of dropping them.
+- `createRefreshHandler()` answers a request without a refresh cookie with
+  200 `{ signed_in: false }` instead of 401 `NO_REFRESH_COOKIE`, so a
+  signed-out visitor no longer sees a 401 in the browser console on every
+  page. The provider reads that answer as signed out: no `onError`, and no
+  `onSessionExpired` unless a session had existed. A route that still answers
+  401 (a custom one) works as before.
+- Memory mode no longer sends a refresh request when it holds no refresh
+  token (every page load of a signed-out visitor): it is signed out.
+- Signing out forgets the session in the refresh engine too, so `getToken()`
+  returns `null` and no scheduled refresh runs afterwards.
+
 ## [1.0.0-alpha.6] — 2026-11-09
 
 ### Fixed

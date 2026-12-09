@@ -115,11 +115,14 @@ describe("createRefreshHandler: init", () => {
 });
 
 describe("createRefreshHandler: refresh", () => {
-  it("returns 401 NO_REFRESH_COOKIE without calling upstream when the cookie is missing", async () => {
+  it("answers 200 { signed_in: false } without calling upstream when the cookie is missing", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch");
     const res = await handler().POST(post({}, { cookie: "other=1" }));
-    expect(res.status).toBe(401);
-    expect(await res.json()).toEqual({ error: { code: "NO_REFRESH_COOKIE" } });
+    // A signed-out visitor is not an error: no 401 in the browser console.
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ signed_in: false });
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(cookies(res)).toEqual([]);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

@@ -3,14 +3,40 @@ import * as React from "react";
 import { UserboxContext, type PublicSession } from "./context";
 import { authFailed, missingCredentials, type UserboxError } from "../core/errors";
 import { decodeJwtClaims } from "../core/token";
-import { consumeNonce } from "../core/state-nonce";
+import { consumeFlow } from "../core/state-nonce";
 import { request } from "../core/http";
+import { toSafeRedirectPath } from "../core/redirect";
+import { replaceLocation } from "../core/navigation";
 import type { Session } from "../core/refresh-engine";
 
+export type CallbackSuccess = {
+  /**
+   * The same-origin path to send the user to: the page where sign-in started,
+   * or the `redirectTo` passed to `signIn()` / `signUp()`. `/` when unknown.
+   * Always a relative path starting with a single `/`.
+   */
+  redirectTo: string;
+};
+
 export type UserboxCallbackProps = {
-  onSuccess?: (session: PublicSession) => void;
+  /**
+   * Called once the session is ready (in cookie mode, after the refresh
+   * cookie is set). Navigate to `redirectTo` with your router. Without
+   * `onSuccess`, cookie mode navigates there itself; memory mode stays on the
+   * page, because a full page load would drop the in-memory session.
+   */
+  onSuccess?: (session: PublicSession, result: CallbackSuccess) => void;
+  /**
+   * Called when there is nothing to complete or sign-in failed. Without
+   * `onError`, the error is logged with `console.warn`.
+   */
   onError?: (err: UserboxError) => void;
 };
+
+const NOTHING_TO_COMPLETE =
+  "Nothing to complete: this page has no sign-in result in its URL. " +
+  "<UserboxCallback> completes a sign-in that hosted sign-in redirected here; " +
+  "start one with signIn() or signUp().";
 
 function parseHash(hash: string): Record<string, string> {
   const out: Record<string, string> = {};
@@ -37,11 +63,18 @@ export const UserboxCallback: React.FC<UserboxCallbackProps> = ({
     if (!ctx) return;
     if (typeof window === "undefined") return;
 
+    const report = (err: UserboxError): void => {
+      if (onError) onError(err);
+      else console.warn(`[@userbox/react] <UserboxCallback>: ${err.message}`);
+    };
+
     const hash = window.location.hash;
     const params = parseHash(hash);
 
     if (!hash || Object.keys(params).length === 0) {
-      // Spec edge case: re-mount with no fragment → silent no-op.
+      // Opened directly, reloaded after a sign-in, or hosted sign-in did not
+      // redirect here: say so instead of leaving the page idle.
+      report(missingCredentials(NOTHING_TO_COMPLETE));
       return;
     }
 
@@ -63,7 +96,7 @@ export const UserboxCallback: React.FC<UserboxCallbackProps> = ({
         400,
         params.error,
       );
-      onError?.(err);
+      report(err);
       return;
     }
 
@@ -78,20 +111,20 @@ export const UserboxCallback: React.FC<UserboxCallbackProps> = ({
     const flowId = params.flow_id;
 
     if (!accessToken || !refreshToken || !expiresIn) {
-      onError?.(missingCredentials("Callback URL missing access_token / refresh_token / expires_in"));
+      report(missingCredentials("Callback URL missing access_token / refresh_token / expires_in"));
       return;
     }
 
     if (!flowId || !state) {
       stripFragment();
-      onError?.(authFailed("Callback URL missing state/flow_id", 400, "STATE_MISSING"));
+      report(authFailed("Callback URL missing state/flow_id", 400, "STATE_MISSING"));
       return;
     }
 
-    const expectedNonce = consumeNonce(flowId);
-    if (expectedNonce === null || expectedNonce !== state) {
+    const flow = consumeFlow(flowId);
+    if (flow === null || flow.nonce !== state) {
       stripFragment();
-      onError?.(authFailed("Callback state mismatch — possible CSRF", 400, "STATE_MISMATCH"));
+      report(authFailed("Callback state mismatch — possible CSRF", 400, "STATE_MISMATCH"));
       return;
     }
 
@@ -100,7 +133,7 @@ export const UserboxCallback: React.FC<UserboxCallbackProps> = ({
       claims = decodeJwtClaims(accessToken);
     } catch (e) {
       stripFragment();
-      onError?.(e as UserboxError);
+      report(e as UserboxError);
       return;
     }
 
@@ -119,8 +152,27 @@ export const UserboxCallback: React.FC<UserboxCallbackProps> = ({
     ctx.adoptCallbackSession(session, refreshToken);
     stripFragment();
 
+    const { origin, pathname, search } = window.location;
+    const redirectTo = toSafeRedirectPath(flow.redirectTo, origin) ?? "/";
+    const finish = (): void => {
+      if (onSuccess) {
+        onSuccess({ user: session.user }, { redirectTo });
+        return;
+      }
+      // Already there (sign-in started on this page): nothing to do.
+      if (redirectTo === pathname + search) return;
+      if (ctx.config.tokenStorage === "cookie") {
+        replaceLocation(redirectTo);
+      } else {
+        console.warn(
+          "[@userbox/react] <UserboxCallback>: signed in. Pass onSuccess and navigate to " +
+            "its redirectTo with your router: in memory mode a full page load would sign the user out.",
+        );
+      }
+    };
+
     if (ctx.config.tokenStorage !== "cookie") {
-      onSuccess?.({ user: session.user });
+      finish();
       return;
     }
 
@@ -139,10 +191,10 @@ export const UserboxCallback: React.FC<UserboxCallbackProps> = ({
         errorKind: "auth",
       });
       if (!res.ok) {
-        onError?.(res.error);
+        report(res.error);
         return;
       }
-      onSuccess?.({ user: session.user });
+      finish();
     })();
   }, [ctx, onError, onSuccess]);
 

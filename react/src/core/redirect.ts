@@ -152,3 +152,41 @@ function misconfiguredField(
 ): UserboxError {
   return misconfigured(field, message);
 }
+
+// Control characters and backslashes: browsers strip or rewrite them, which
+// can turn a path into another origin (`/\evil.example`).
+const UNSAFE_PATH_CHARS = /[\u0000-\u001f\u007f\\]/;
+
+/**
+ * The same-origin path to return to after sign-in, or `null` when `value` is
+ * not one. Accepts only a relative path that starts with a single `/`
+ * (`/cart?step=2#items`): never an absolute URL, a protocol-relative `//host`,
+ * a backslash or a control character, so it cannot redirect off the app.
+ */
+export function toSafeRedirectPath(value: unknown, origin: string): string | null {
+  if (typeof value !== "string" || value.length === 0 || value.length > MAX_RETURN_TO_LENGTH) {
+    return null;
+  }
+  if (!value.startsWith("/") || value.startsWith("//")) return null;
+  if (UNSAFE_PATH_CHARS.test(value)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(value, origin);
+  } catch {
+    return null;
+  }
+  if (parsed.origin !== origin) return null;
+  return parsed.pathname + parsed.search + parsed.hash;
+}
+
+/** Validates an explicit `redirectTo` sign-in option; throws `misconfigured`. */
+export function assertValidRedirectTo(value: string, origin: string): string {
+  const safe = toSafeRedirectPath(value, origin);
+  if (safe === null) {
+    throw misconfiguredField(
+      "redirectTo",
+      "redirectTo must be a path on this app that starts with a single '/' (e.g. /cart)",
+    );
+  }
+  return safe;
+}

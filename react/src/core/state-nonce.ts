@@ -17,6 +17,8 @@ const MAX_FLOW_AGE_MS = 10 * 60 * 1000;
 type StoredFlow = {
   nonce: string;
   createdAt: number;
+  /** Same-origin path to return to after sign-in (validated on write and on read). */
+  redirectTo?: string;
 };
 
 type StoredMap = Record<string, StoredFlow>;
@@ -41,7 +43,10 @@ function readMap(storage: Storage): StoredMap {
       if (typeof v !== "object" || v === null) continue;
       const flow = v as Partial<StoredFlow>;
       if (typeof flow.nonce === "string" && typeof flow.createdAt === "number") {
-        out[k] = { nonce: flow.nonce, createdAt: flow.createdAt };
+        out[k] =
+          typeof flow.redirectTo === "string"
+            ? { nonce: flow.nonce, createdAt: flow.createdAt, redirectTo: flow.redirectTo }
+            : { nonce: flow.nonce, createdAt: flow.createdAt };
       }
     }
     return out;
@@ -91,23 +96,36 @@ export type NonceHandle = {
   nonce: string;
 };
 
-export function issueNonce(): NonceHandle {
+/**
+ * Start a sign-in flow. `redirectTo` (a same-origin path the caller has
+ * validated) is kept with the nonce, so the callback can return the user to
+ * the page where sign-in started.
+ */
+export function issueNonce(redirectTo?: string): NonceHandle {
   const flowId = generateRandom();
   const nonce = generateRandom();
   const storage = getStorage();
   if (storage) {
     const map = pruneStale(readMap(storage), Date.now());
-    map[flowId] = { nonce, createdAt: Date.now() };
+    map[flowId] =
+      redirectTo === undefined
+        ? { nonce, createdAt: Date.now() }
+        : { nonce, createdAt: Date.now(), redirectTo };
     writeMap(storage, map);
   }
   return { flowId, nonce };
 }
 
+export type ConsumedFlow = {
+  nonce: string;
+  redirectTo?: string;
+};
+
 /**
- * Look up the nonce for the given flowId. Single-use: the entry is removed
+ * Look up the flow for the given flowId. Single-use: the entry is removed
  * after retrieval, regardless of the comparison outcome.
  */
-export function consumeNonce(flowId: string): string | null {
+export function consumeFlow(flowId: string): ConsumedFlow | null {
   const storage = getStorage();
   if (!storage) return null;
   const map = pruneStale(readMap(storage), Date.now());
@@ -118,7 +136,14 @@ export function consumeNonce(flowId: string): string | null {
   }
   delete map[flowId];
   writeMap(storage, map);
-  return entry.nonce;
+  return entry.redirectTo === undefined
+    ? { nonce: entry.nonce }
+    : { nonce: entry.nonce, redirectTo: entry.redirectTo };
+}
+
+/** `consumeFlow()`, nonce only. */
+export function consumeNonce(flowId: string): string | null {
+  return consumeFlow(flowId)?.nonce ?? null;
 }
 
 /** Test-only: clear all stored flows. */

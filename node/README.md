@@ -244,8 +244,9 @@ Every non-2xx HTTP response and every `fetch` rejection surfaces as a thrown `Us
 | `UserboxRateLimitError` | 429 |
 | `UserboxServerError` | 5xx |
 | `UserboxNetworkError` | `fetch` rejected (status 0) |
+| `UserboxValidationError` | 422: an invalid input; `fields` and `issues` name it |
 | `UserboxConfigError` | missing API key or tenant id (status 0) |
-| `UserboxError` | anything else: 400, 422, an unexpected response shape |
+| `UserboxError` | anything else: 400, an unexpected response shape |
 
 ```ts
 import { UserboxClient, UserboxConflictError, UserboxError } from "@userbox/node";
@@ -263,12 +264,31 @@ try {
 }
 ```
 
+`UserboxValidationError` (422, since `1.0.0-alpha.3`; before, a plain `UserboxError` with `code: "UNKNOWN_ERROR"`) says which input the API rejected:
+
+```ts
+import { UserboxValidationError } from "@userbox/node";
+
+try {
+  await client.createWorkspace({ name, ownerUserId, ownerRole });
+} catch (err) {
+  if (err instanceof UserboxValidationError) {
+    err.code;    // "VALIDATION_ERROR" (schema validation), or the API's own code
+    err.message; // "Invalid request: owner.role: Field required"
+    err.fields;  // ["owner.role"]: the API's names (snake_case, nested with dots)
+    err.issues;  // [{ field: "owner.role", message: "Field required", type: "missing" }]
+  }
+}
+```
+
+The rejected values themselves are never copied into the error.
+
 `UserboxError` shape:
 
 ```ts
 {
   status: number;   // HTTP status, or 0 for NETWORK_ERROR
-  code: string;     // platform code ("INSUFFICIENT_SCOPE", …) or "UNKNOWN_ERROR" / "NETWORK_ERROR"
+  code: string;     // platform code ("INSUFFICIENT_SCOPE", …), "VALIDATION_ERROR", "UNKNOWN_ERROR" or "NETWORK_ERROR"
   message: string;  // human-readable; NEVER contains apiKey or tenantId
 }
 ```

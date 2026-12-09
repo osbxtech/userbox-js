@@ -10,7 +10,8 @@ export type MisconfiguredField =
   | "tokenStorage"
   | "refreshUrl"
   | "callbackUrl"
-  | "environment";
+  | "environment"
+  | "redirectTo";
 
 export type UserboxError =
   | {

@@ -1,4 +1,4 @@
-import { authFailed, type UserboxError } from "./errors";
+import { authFailed, refreshFailed, type UserboxError } from "./errors";
 import { request } from "./http";
 import { decodeJwtClaims, type JwtClaims } from "./token";
 import type { SessionStore, TokenStorage } from "./session-store";
@@ -68,6 +68,8 @@ export type RefreshEngineOptions = {
 };
 
 type RefreshHttpResponse = {
+  /** `false` from `createRefreshHandler()` when there is no refresh cookie. */
+  signed_in?: unknown;
   access_token?: unknown;
   refresh_token?: unknown;
   expires_in?: unknown;
@@ -174,6 +176,44 @@ export class RefreshEngine {
     this.scheduleNextRefresh();
   }
 
+  /**
+   * A valid access token for calling the app's own API, or `null` when signed
+   * out. Refreshes first when the token expires within `minValidityMs` (or
+   * always, with `forceRefresh`); concurrent calls share one refresh.
+   */
+  async getAccessToken(opts: { minValidityMs: number; forceRefresh?: boolean }): Promise<string | null> {
+    if (this.permanentlyFailed) return null;
+    const session = this.currentSession;
+    if (
+      !opts.forceRefresh &&
+      session !== null &&
+      session.accessTokenExpiresAt - this.now() > opts.minValidityMs
+    ) {
+      return session.accessToken;
+    }
+    const result = await this.refresh();
+    if (result.kind === "ok") return result.session.accessToken;
+    // Superseded by a session adopted meanwhile (e.g. the sign-in callback):
+    // that session is the current one.
+    if (result.kind === "superseded" && !this.permanentlyFailed) {
+      const current = this.currentSession;
+      if (current !== null && current.accessTokenExpiresAt > this.now()) return current.accessToken;
+    }
+    return null;
+  }
+
+  /**
+   * Forget the session (sign-out). An in-flight refresh is ignored when it
+   * lands, and nothing is refreshed until the next `primeSession()`.
+   */
+  endSession(): void {
+    this.generation += 1;
+    this.currentSession = null;
+    this.permanentlyFailed = true;
+    this.sessionExpiredFired = true;
+    this.clearTimer();
+  }
+
   hasSession(): boolean {
     return this.currentSession !== null;
   }
@@ -255,10 +295,16 @@ export class RefreshEngine {
   }
 
   private async performRefresh(generation: number): Promise<RefreshResult> {
-    const body =
+    const memoryToken =
       this.options.tokenStorage === "memory"
-        ? { refresh_token: this.options.sessionStore.getRefreshToken() ?? "" }
-        : {};
+        ? this.options.sessionStore.getRefreshToken()
+        : null;
+    if (this.options.tokenStorage === "memory" && !memoryToken) {
+      // Nothing to exchange: Userbox would only answer 401. Skip the request.
+      return this.transitionSignedOut();
+    }
+    const body =
+      this.options.tokenStorage === "memory" ? { refresh_token: memoryToken } : {};
 
     const res = await request<RefreshHttpResponse>({
       url: this.options.refreshUrl,
@@ -294,6 +340,9 @@ export class RefreshEngine {
     }
 
     const data = res.data;
+    if (data !== null && typeof data === "object" && data.signed_in === false) {
+      return this.transitionSignedOut();
+    }
     const accessToken =
       typeof data.access_token === "string" ? data.access_token : "";
     const expiresIn =
@@ -359,6 +408,20 @@ export class RefreshEngine {
     this.clearTimer();
     this.options.onError(error);
     this.fireSessionExpiredOnce();
+    return { kind: "permanent_fail", error };
+  }
+
+  /**
+   * The refresh route reported no session (`{ signed_in: false }`), or memory
+   * mode holds no refresh token. A visitor who never had a session is simply
+   * signed out: no `onError`, no `onSessionExpired`. A session that existed
+   * has ended, which is reported as before.
+   */
+  private transitionSignedOut(): RefreshPermanent {
+    const error = refreshFailed("No session: the user is signed out", 401, "NO_SESSION");
+    if (this.currentSession !== null) return this.transitionPermanent(error);
+    this.permanentlyFailed = true;
+    this.clearTimer();
     return { kind: "permanent_fail", error };
   }
 

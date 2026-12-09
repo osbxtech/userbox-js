@@ -8,6 +8,7 @@ import {
   UserboxNotFoundError,
   UserboxRateLimitError,
   UserboxServerError,
+  UserboxValidationError,
 } from "../src/errors";
 
 interface RawClient {
@@ -183,7 +184,7 @@ describe("request — error mapping", () => {
     expect((err as Error).name).toBe(cls.name);
   });
 
-  it.each([400, 422])("keeps HTTP %i a plain UserboxError", async (status) => {
+  it.each([400])("keeps HTTP %i a plain UserboxError", async (status) => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(JSON.stringify({ code: "VALIDATION_ERROR", error: "bad" }), { status }),
     );
@@ -196,5 +197,97 @@ describe("request — error mapping", () => {
     const err = await makeClient()._request({ method: "GET", path: "/v1/x" }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(UserboxNetworkError);
     expect(err).toMatchObject({ status: 0, code: "NETWORK_ERROR" });
+  });
+});
+
+describe("request — 422 validation detail", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  function reply(body: unknown): void {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify(body), { status: 422, headers: { "content-type": "application/json" } }),
+    );
+  }
+
+  it("names the invalid fields of a schema-validation 422 (FastAPI `detail`)", async () => {
+    reply({
+      detail: [
+        { loc: ["body", "owner_user_id"], msg: "Field required", type: "missing", input: { name: "x" } },
+        { loc: ["body", "name"], msg: "String should have at most 120 characters", type: "string_too_long", input: "secret-ish input" },
+      ],
+    });
+    const err = await makeClient()._request({ method: "POST", path: "/v1/workspaces", body: {} }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(UserboxValidationError);
+    expect(err).toBeInstanceOf(UserboxError);
+    expect(err).toMatchObject({
+      name: "UserboxValidationError",
+      status: 422,
+      code: "VALIDATION_ERROR",
+      message: "Invalid request: owner_user_id: Field required; name: String should have at most 120 characters",
+      fields: ["owner_user_id", "name"],
+      issues: [
+        { field: "owner_user_id", message: "Field required", type: "missing" },
+        { field: "name", message: "String should have at most 120 characters", type: "string_too_long" },
+      ],
+    });
+    // The rejected input is never copied into the error.
+    expect(JSON.stringify(err)).not.toContain("secret-ish input");
+    expect((err as Error).message).not.toContain("secret-ish input");
+  });
+
+  it("joins nested locations and drops the request location", async () => {
+    reply({ detail: [{ loc: ["query", "items", 0, "key"], msg: "bad", type: "value_error" }, { loc: ["body"], msg: "JSON decode error", type: "json_invalid" }] });
+    const err = (await makeClient()._request({ method: "GET", path: "/v1/x" }).catch((e: unknown) => e)) as UserboxValidationError;
+    expect(err.fields).toEqual(["items.0.key"]);
+    expect(err.message).toBe("Invalid request: items.0.key: bad; JSON decode error");
+  });
+
+  it("keeps the API's code and message and reads `field` from a `{code, error, field}` 422", async () => {
+    reply({ code: "INVALID_LOGO_URL", error: "logo_url must be an HTTPS URL", field: "logo_url" });
+    const err = await makeClient()._request({ method: "PATCH", path: "/v1/x" }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(UserboxValidationError);
+    expect(err).toMatchObject({
+      status: 422,
+      code: "INVALID_LOGO_URL",
+      message: "logo_url must be an HTTPS URL",
+      fields: ["logo_url"],
+      issues: [{ field: "logo_url", message: "logo_url must be an HTTPS URL" }],
+    });
+  });
+
+  it("keeps a `{code, error}` 422 without a field, with no fields", async () => {
+    reply({ code: "WORKSPACE_LOCALITY_MISMATCH", error: "the workspace is in another environment" });
+    const err = await makeClient()._request({ method: "POST", path: "/v1/x" }).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: "WORKSPACE_LOCALITY_MISMATCH", message: "the workspace is in another environment", fields: [], issues: [] });
+  });
+
+  it("uses a string `detail` as the message", async () => {
+    reply({ detail: "user_id and workspace_id are required" });
+    const err = await makeClient()._request({ method: "GET", path: "/v1/x" }).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: "VALIDATION_ERROR", message: "user_id and workspace_id are required", fields: [] });
+  });
+
+  it("caps the message at five issues", async () => {
+    reply({ detail: Array.from({ length: 7 }, (_, i) => ({ loc: ["body", `f${i}`], msg: "bad", type: "x" })) });
+    const err = (await makeClient()._request({ method: "POST", path: "/v1/x" }).catch((e: unknown) => e)) as UserboxValidationError;
+    expect(err.message).toBe("Invalid request: f0: bad; f1: bad; f2: bad; f3: bad; f4: bad (and 2 more)");
+    expect(err.fields).toHaveLength(7);
+  });
+
+  it("still maps an unreadable 422 body to a UserboxValidationError", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("nope", { status: 422, statusText: "Unprocessable Entity" }));
+    const err = await makeClient()._request({ method: "POST", path: "/v1/x" }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(UserboxValidationError);
+    expect(err).toMatchObject({ status: 422, code: "VALIDATION_ERROR", message: "HTTP 422 Unprocessable Entity", fields: [] });
+  });
+
+  it("surfaces the field from createWorkspace()", async () => {
+    reply({ detail: [{ loc: ["body", "owner", "role"], msg: "Field required", type: "missing" }] });
+    const client = new UserboxClient({ apiKey: "fake_api_key_for_xx", tenantId: "tenant-1" });
+    const err = await client
+      .createWorkspace({ name: "Atelier", ownerUserId: "u1" } as Parameters<UserboxClient["createWorkspace"]>[0])
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(UserboxValidationError);
+    expect((err as UserboxValidationError).fields).toEqual(["owner.role"]);
   });
 });

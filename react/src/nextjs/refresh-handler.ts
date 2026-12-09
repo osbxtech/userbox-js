@@ -105,6 +105,10 @@ function error(status: number, code: string): Response {
   return Response.json({ error: { code } }, { status, headers: { "Cache-Control": "no-store" } });
 }
 
+function signedOut(): Response {
+  return Response.json({ signed_in: false }, { headers: { "Cache-Control": "no-store" } });
+}
+
 function noContent(): Response {
   return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
 }
@@ -188,7 +192,10 @@ async function handle(req: Request, c: ResolvedConfig): Promise<Response> {
   }
 
   if (body.action !== undefined) return error(400, "INVALID_REQUEST");
-  if (refreshToken === null) return error(401, "NO_REFRESH_COOKIE");
+  // No cookie means a signed-out visitor, not a failure: answer 200 so the
+  // browser does not log a 401 on every page a visitor opens. The provider
+  // reads `signed_in: false` as signed out without calling Userbox.
+  if (refreshToken === null) return signedOut();
 
   const exchange = () =>
     fetch(`${c.apiUrl}/v1/auth/refresh`, {
@@ -240,8 +247,10 @@ async function handle(req: Request, c: ResolvedConfig): Promise<Response> {
  *   refresh token in an `HttpOnly; SameSite=Strict` cookie scoped to
  *   `/api/auth` (`Secure` when the app origin is `https:`).
  * - `{}`: exchanges the cookie at `POST /v1/auth/refresh`, stores the rotated
- *   refresh token and returns `{ access_token, expires_in }`. A rejected token
- *   clears the cookie (401 `REFRESH_REJECTED`).
+ *   refresh token and returns `{ access_token, expires_in }`. Without a cookie
+ *   it answers 200 `{ signed_in: false }` (a signed-out visitor, not an error)
+ *   and calls nothing upstream. A rejected token clears the cookie (401
+ *   `REFRESH_REJECTED`).
  * - `{ action: "logout" }`: revokes the refresh token upstream (best effort)
  *   and clears the cookie.
  *

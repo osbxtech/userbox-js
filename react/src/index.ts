@@ -11,13 +11,19 @@ export { usePermission } from "./react/usePermission";
 export { useSignIn, type SignInOptions } from "./react/useSignIn";
 export { useSignUp } from "./react/useSignUp";
 export { useSignOut, type SignOutOptions } from "./react/useSignOut";
-export { UserboxCallback, type UserboxCallbackProps } from "./react/UserboxCallback";
+export {
+  UserboxCallback,
+  type UserboxCallbackProps,
+  type CallbackSuccess,
+} from "./react/UserboxCallback";
 export { isUserboxError } from "./core/errors";
 export type { UserboxError } from "./core/errors";
 export type {
   PublicSession,
   SessionUser,
   SessionResult,
+  GetToken,
+  GetTokenOptions,
   PermissionsResult,
   PermissionResult,
 } from "./react/context";

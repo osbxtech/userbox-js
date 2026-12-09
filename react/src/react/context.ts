@@ -7,10 +7,26 @@ export type PublicSession = {
   user: SessionUser;
 };
 
-export type SessionResult =
+export type GetTokenOptions = {
+  /** Refresh even when the current token is still valid (e.g. after your API answered 401). */
+  forceRefresh?: boolean;
+};
+
+/**
+ * Resolves to a valid access token for `Authorization: Bearer …` calls to your
+ * own API, or `null` when the user is signed out. It refreshes first when the
+ * token expires within 30 seconds; concurrent calls share one refresh.
+ */
+export type GetToken = (options?: GetTokenOptions) => Promise<string | null>;
+
+export type SessionResult = (
   | { isLoaded: false; isSignedIn: false; user: null }
   | { isLoaded: true; isSignedIn: false; user: null }
-  | { isLoaded: true; isSignedIn: true; user: SessionUser };
+  | { isLoaded: true; isSignedIn: true; user: SessionUser }
+) & {
+  /** Stable across renders. See `GetToken`. */
+  getToken: GetToken;
+};
 
 export type PermissionsResult = {
   permissions: ReadonlySet<string>;
@@ -40,6 +56,8 @@ export type ProviderContextValue = {
   config: ProviderConfigInternal;
   /** Refresh engine handle for internal hooks. */
   refreshEngine: import("../core/refresh-engine").RefreshEngine;
+  /** Public `getToken()` (stable). */
+  getToken: GetToken;
   /** Adopt a session from the callback flow. */
   adoptCallbackSession: (session: Session, rawRefreshToken: string | null) => void;
 };

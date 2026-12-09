@@ -1,10 +1,12 @@
 import { describe, expect, it, beforeEach } from "vitest";
 import {
   assertValidEnvironment,
+  assertValidRedirectTo,
   assertValidReturnTo,
   assertValidSlug,
   buildAuthSurfaceUrl,
   isValidSlug,
+  toSafeRedirectPath,
 } from "../../../src/core/redirect";
 import { isUserboxError } from "../../../src/core/errors";
 
@@ -157,5 +159,50 @@ describe("buildAuthSurfaceUrl environment", () => {
     for (const ok of ["development", "staging", "dev-1", "a".repeat(50)]) {
       expect(() => assertValidEnvironment(ok)).not.toThrow();
     }
+  });
+});
+
+describe("toSafeRedirectPath (open-redirect guard for the post-sign-in destination)", () => {
+  const ORIGIN = "https://app.example.test";
+
+  it.each([
+    ["/", "/"],
+    ["/cart", "/cart"],
+    ["/cart?step=2#items", "/cart?step=2#items"],
+    ["/a/../b", "/b"],
+  ])("accepts %j", (value, expected) => {
+    expect(toSafeRedirectPath(value, ORIGIN)).toBe(expected);
+  });
+
+  it.each([
+    ["", "empty"],
+    ["cart", "not starting with /"],
+    ["//evil.example", "protocol-relative"],
+    ["/\\evil.example", "backslash"],
+    ["/\tevil", "control character"],
+    ["/\n/evil.example", "newline"],
+    ["https://evil.example/", "absolute URL"],
+    ["https://app.example.test/cart", "absolute same-origin URL"],
+    ["javascript:alert(1)", "javascript:"],
+    [`/${"a".repeat(2048)}`, "too long"],
+  ])("rejects %j (%s)", (value) => {
+    expect(toSafeRedirectPath(value, ORIGIN)).toBeNull();
+  });
+
+  it("rejects non-strings", () => {
+    expect(toSafeRedirectPath(undefined, ORIGIN)).toBeNull();
+    expect(toSafeRedirectPath(42, ORIGIN)).toBeNull();
+  });
+
+  it("assertValidRedirectTo throws a misconfigured redirectTo error", () => {
+    let caught: unknown;
+    try {
+      assertValidRedirectTo("//evil.example", ORIGIN);
+    } catch (e) {
+      caught = e;
+    }
+    expect(isUserboxError(caught)).toBe(true);
+    expect(caught).toMatchObject({ kind: "misconfigured", field: "redirectTo" });
+    expect(assertValidRedirectTo("/ok", ORIGIN)).toBe("/ok");
   });
 });
