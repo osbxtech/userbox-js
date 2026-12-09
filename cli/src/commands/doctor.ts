@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { ApiError, Session, rawRequest } from "../api.js";
 import type { Flags } from "../bin.js";
 import { loadCredentials } from "../credentials.js";
-import { ENV_KEYS, ENVIRONMENT_KEY, parseEnv } from "../envfile.js";
+import { ENVIRONMENT_KEY, parseEnv } from "../envfile.js";
 import { CliError, type Output } from "../output.js";
-import { detectNextProject, type NextProject } from "../project.js";
-import { providerPassesEnvironment } from "../scaffold.js";
+import { detectProjectSide, type NextProject, type ProjectSide } from "../project.js";
+import { providerPassesEnvironment, providersWrapBody } from "../scaffold.js";
 import {
   type Environment,
   type Workspace,
@@ -17,6 +17,7 @@ import {
   listWorkspaces,
   pickEnvironment,
 } from "../userbox.js";
+import { SCOPE_USES, SCOPES_ARE_FIXED } from "./init.js";
 
 type Status = "pass" | "warn" | "fail" | "skip";
 
@@ -35,6 +36,62 @@ function alphaNumber(version: string): number | null {
   const m = /^1\.0\.0-alpha\.(\d+)$/.exec(version);
   if (m) return Number(m[1]);
   return /^\d+\.\d+\.\d+$/.test(version) && !version.startsWith("0.") ? Number.POSITIVE_INFINITY : null;
+}
+
+/** The variables each side of the integration needs in .env.local. */
+export function requiredEnvKeys(side: ProjectSide): string[] {
+  const frontend = ["NEXT_PUBLIC_USERBOX_TENANT_SLUG", "NEXT_PUBLIC_USERBOX_API_URL", "APP_ORIGIN"];
+  if (side === "frontend") return frontend;
+  if (side === "backend") return ["USERBOX_API_URL", "USERBOX_TENANT_ID", "USERBOX_API_KEY"];
+  return [...frontend, "USERBOX_TENANT_ID", "USERBOX_API_KEY"];
+}
+
+/**
+ * Read-only requests that tell whether the key holds a scope without
+ * changing anything: a random id answers 404 (or an empty page) when the
+ * scope is granted and 403 INSUFFICIENT_SCOPE when it is not.
+ * `workspaces:write` has no such probe, so doctor does not check it.
+ */
+const SCOPE_PROBES: { scope: string; required: boolean; path: () => string; method?: "POST"; body?: () => unknown }[] = [
+  {
+    scope: "access:check",
+    required: true,
+    path: () => "/v1/access/check",
+    method: "POST",
+    body: () => ({ user_id: randomUUID(), workspace_id: randomUUID(), permission_key: "doctor.probe" }),
+  },
+  { scope: "users:read", required: false, path: () => `/v1/users/${randomUUID()}` },
+  { scope: "memberships:read", required: false, path: () => `/v1/memberships?user_id=${randomUUID()}&page=1&per_page=1` },
+  { scope: "workspaces:read", required: false, path: () => `/v1/workspaces/${randomUUID()}` },
+];
+
+/** One check per probed scope: which ones the key has, and what a missing one breaks. */
+export async function scopeChecks(apiUrl: string, apiKey: string): Promise<Check[]> {
+  const checks: Check[] = [];
+  for (const p of SCOPE_PROBES) {
+    let granted = true;
+    try {
+      await rawRequest(apiUrl, p.path(), {
+        method: p.method ?? "GET",
+        headers: { Authorization: `Bearer ${apiKey}` },
+        body: p.body?.(),
+      });
+    } catch (err) {
+      granted = !(err instanceof ApiError && err.code === "INSUFFICIENT_SCOPE");
+    }
+    const uses = SCOPE_USES[p.scope] ?? p.scope;
+    checks.push(
+      granted
+        ? { name: `scope ${p.scope}`, status: "pass", message: `granted: ${uses}` }
+        : {
+            name: `scope ${p.scope}`,
+            status: p.required ? "fail" : "warn",
+            message: p.required ? "missing: can() always returns false" : `missing: ${uses} answers 403`,
+            hint: `${p.required ? "" : "Fine if your backend never calls it. "}${SCOPES_ARE_FIXED}`,
+          },
+    );
+  }
+  return checks;
 }
 
 /** The workspace `userbox dev seed` creates. */
@@ -111,19 +168,32 @@ export async function doctor(flags: Flags, out: Output): Promise<number> {
   // Project and files
   let appDir = "app";
   let project: NextProject | null = null;
+  let side: ProjectSide = flags.backendOnly ? "backend" : "full";
+  if (flags.frontendOnly) side = "frontend";
   try {
-    project = detectNextProject(root);
-    appDir = project.appDir;
-    add({ name: "project", status: "pass", message: `Next.js ${project.nextVersion ?? ""} (${appDir})`.trim() });
+    const setup = detectProjectSide(root, flags);
+    side = setup.side;
+    project = setup.next;
+    appDir = project?.appDir ?? appDir;
+    const kind = project ? `Next.js ${project.nextVersion ?? ""} (${appDir})`.replace(/\s+\(/, " (") : "no frontend framework";
+    const sideNote = side === "full" ? "" : `, ${side} only`;
+    add({ name: "project", status: "pass", message: `${kind}${sideNote}` });
   } catch (err) {
     add({ name: "project", status: "fail", message: (err as Error).message, hint: (err as CliError).hint });
   }
+  const frontend = side !== "backend";
+  const backend = side !== "frontend";
+  const otherSide =
+    side === "full"
+      ? " If a separate API project holds the key, run `userbox doctor --frontend-only` here."
+      : "";
 
   const installed: Record<string, number | null> = {};
-  for (const [name, min] of Object.entries(MIN)) {
+  const sdks = Object.entries(MIN).filter(([name]) => (name === "@userbox/react" ? frontend : backend));
+  for (const [name, min] of sdks) {
     const pkgPath = join(root, "node_modules", name, "package.json");
     if (!existsSync(pkgPath)) {
-      add({ name, status: "fail", message: "not installed", hint: "Run `userbox init` or install @userbox/react@alpha @userbox/node@alpha." });
+      add({ name, status: "fail", message: "not installed", hint: `Run \`userbox init\` or install ${name}@alpha.` });
       continue;
     }
     const version = (JSON.parse(readFileSync(pkgPath, "utf8")) as { version: string }).version;
@@ -136,25 +206,48 @@ export async function doctor(flags: Flags, out: Output): Promise<number> {
     );
   }
 
-  const files = [
-    `${appDir}/api/auth/refresh/route.ts`,
-    `${appDir}/auth/callback/page.tsx`,
-  ];
-  for (const f of files) {
-    const found = [f, f.replace(/\.tsx?$/, ".js"), f.replace(/\.tsx$/, ".jsx")].some((p) => existsSync(join(root, p)));
-    add(found
-      ? { name: f, status: "pass", message: "present" }
-      : { name: f, status: "fail", message: "missing", hint: "Run `userbox init` to write it." });
+  if (frontend) {
+    const files = [
+      `${appDir}/api/auth/refresh/route.ts`,
+      `${appDir}/auth/callback/page.tsx`,
+    ];
+    for (const f of files) {
+      const found = [f, f.replace(/\.tsx?$/, ".js"), f.replace(/\.tsx$/, ".jsx")].some((p) => existsSync(join(root, p)));
+      add(found
+        ? { name: f, status: "pass", message: "present" }
+        : { name: f, status: "fail", message: "missing", hint: "Run `userbox init` to write it." });
+    }
+    const layoutRel = ["tsx", "jsx", "js"].map((x) => `${appDir}/layout.${x}`).find((p) => existsSync(join(root, p)));
+    if (layoutRel && project) {
+      const layout = readFileSync(join(root, layoutRel), "utf8");
+      if (/<Providers[\s>]/.test(layout) && providersWrapBody(layout) === false) {
+        add({
+          name: "providers",
+          status: "warn",
+          message: `<Providers> in ${layoutRel} does not wrap everything inside <body>`,
+          hint: "Move <Providers> up to wrap the whole <body> content, or session hooks in a header or footer outside it get no session.",
+        });
+      }
+    }
   }
 
   // Environment file
   const envPath = join(root, ".env.local");
   const env = existsSync(envPath) ? parseEnv(readFileSync(envPath, "utf8")) : new Map<string, string>();
-  const missing = ENV_KEYS.filter((k) => !env.get(k));
+  const required = requiredEnvKeys(side);
+  // A backend-only project may also run on NEXT_PUBLIC_USERBOX_API_URL, which @userbox/node reads too.
+  const missing = required.filter(
+    (k) => !env.get(k) && !(k === "USERBOX_API_URL" && env.get("NEXT_PUBLIC_USERBOX_API_URL")),
+  );
   add(
     missing.length === 0
-      ? { name: ".env.local", status: "pass", message: "all five variables set" }
-      : { name: ".env.local", status: "fail", message: `missing ${missing.join(", ")}`, hint: "Run `userbox init` (it never overwrites existing values without --force)." },
+      ? { name: ".env.local", status: "pass", message: `all ${required.length} variables set` }
+      : {
+          name: ".env.local",
+          status: "fail",
+          message: `missing ${missing.join(", ")}`,
+          hint: `Run \`userbox init\` (it never overwrites existing values without --force).${missing.includes("USERBOX_API_KEY") ? otherSide : ""}`,
+        },
   );
   const leaked = [...env.entries()].filter(
     ([k, v]) => k.startsWith("NEXT_PUBLIC_") && (/KEY|SECRET|TOKEN|PASSWORD/.test(k) || /^ub_(live|prod|stg|dev)_/.test(v)),
@@ -164,7 +257,7 @@ export async function doctor(flags: Flags, out: Output): Promise<number> {
       ? { name: "secrets", status: "pass", message: "no secret in a NEXT_PUBLIC_ variable" }
       : { name: "secrets", status: "fail", message: `${leaked.map(([k]) => k).join(", ")} is exposed to the browser`, hint: "Rename it without NEXT_PUBLIC_ and rotate the key in the console." },
   );
-  const named = env.get(ENVIRONMENT_KEY);
+  const named = frontend ? env.get(ENVIRONMENT_KEY) : undefined;
   const reactAlpha = installed["@userbox/react"];
   if (named && reactAlpha !== undefined && reactAlpha !== null && reactAlpha < REACT_ENVIRONMENT_MIN) {
     add({
@@ -190,22 +283,25 @@ export async function doctor(flags: Flags, out: Output): Promise<number> {
   );
 
   // Live checks against the API
-  const apiUrl = env.get("NEXT_PUBLIC_USERBOX_API_URL");
-  const apiKey = env.get("USERBOX_API_KEY");
+  const apiUrl = env.get("NEXT_PUBLIC_USERBOX_API_URL") ?? env.get("USERBOX_API_URL");
+  const apiKey = backend ? env.get("USERBOX_API_KEY") : undefined;
   const tenantId = env.get("USERBOX_TENANT_ID");
+  const tenantSlug = env.get("NEXT_PUBLIC_USERBOX_TENANT_SLUG");
   if (apiUrl) {
     try {
       const jwks = await rawRequest<{ keys: unknown[] }>(apiUrl, "/.well-known/jwks.json");
       add({ name: "api", status: jwks.keys.length > 0 ? "pass" : "fail", message: `${apiUrl} reachable, JWKS has ${jwks.keys.length} key(s)` });
     } catch (err) {
-      add({ name: "api", status: "fail", message: (err as Error).message, hint: "Check NEXT_PUBLIC_USERBOX_API_URL." });
+      add({ name: "api", status: "fail", message: (err as Error).message, hint: "Check NEXT_PUBLIC_USERBOX_API_URL / USERBOX_API_URL." });
     }
   }
   if (apiUrl && apiKey) {
     const auth = { Authorization: `Bearer ${apiKey}` };
+    let keyOk = false;
     try {
       const t = await rawRequest<{ id: string; slug: string }>(apiUrl, "/v1/tenants/me", { headers: auth });
-      const slugOk = t.slug === env.get("NEXT_PUBLIC_USERBOX_TENANT_SLUG");
+      const slugOk = tenantSlug === undefined || t.slug === tenantSlug;
+      keyOk = true;
       add(
         t.id === tenantId && slugOk
           ? { name: "api key", status: "pass", message: `valid for tenant ${t.slug}` }
@@ -214,26 +310,14 @@ export async function doctor(flags: Flags, out: Output): Promise<number> {
     } catch (err) {
       add({ name: "api key", status: "fail", message: (err as Error).message, hint: "The key is revoked or wrong: run `userbox init --force` for a new one." });
     }
-    try {
-      await rawRequest(apiUrl, "/v1/access/check", {
-        method: "POST",
-        headers: auth,
-        body: { user_id: randomUUID(), workspace_id: randomUUID(), permission_key: "doctor.probe" },
-      });
-      add({ name: "scope access:check", status: "pass", message: "granted" });
-    } catch (err) {
-      const scope = err instanceof ApiError && err.code === "INSUFFICIENT_SCOPE";
-      add(scope
-        ? { name: "scope access:check", status: "fail", message: "missing: can() always returns false", hint: "Run `userbox init --force` for a key with the right scopes." }
-        : { name: "scope access:check", status: "pass", message: "granted" });
-    }
+    if (keyOk) for (const c of await scopeChecks(apiUrl, apiKey)) add(c);
   }
 
   // Checks that need the CLI login
   const creds = loadCredentials();
   let goLive: { environment: { id: string; name: string } | null; ready: boolean } | undefined;
   if (!creds) {
-    add({ name: "redirect domain", status: "skip", message: "not logged in", hint: "Run `userbox login` to also check the tenant settings." });
+    if (frontend) add({ name: "redirect domain", status: "skip", message: "not logged in", hint: "Run `userbox login` to also check the tenant settings." });
     if (flags.goLive) {
       add({ name: "go-live", status: "skip", message: "not logged in", hint: "Ask the human to run `npx @userbox/cli login`, then run `userbox doctor --go-live` again." });
       goLive = { environment: null, ready: false };
@@ -241,7 +325,7 @@ export async function doctor(flags: Flags, out: Output): Promise<number> {
   } else {
     try {
       const session = Session.load();
-      if (tenantId && session.tenantId !== tenantId) {
+      if ((tenantId && session.tenantId !== tenantId) || (!tenantId && tenantSlug && session.tenantSlug !== tenantSlug)) {
         add({ name: "login", status: "warn", message: `logged in to ${session.tenantSlug}, but .env.local points at another tenant` });
       } else {
         const environments = await listEnvironments(session);
@@ -257,18 +341,21 @@ export async function doctor(flags: Flags, out: Output): Promise<number> {
           });
         }
         const envr = namedEnv ?? pickEnvironment(environments);
-        const settings = await getAuthSettings(session, envr);
-        const host = new URL(env.get("APP_ORIGIN") ?? "http://localhost:3000").hostname;
-        const domains = settings.allowed_redirect_domains ?? [];
-        add(domains.includes(host)
-          ? { name: "redirect domain", status: "pass", message: `${host} allowed in ${envr.name}` }
-          : { name: "redirect domain", status: "fail", message: `${host} is not an allowed redirect domain of ${envr.name}`, hint: `Run \`userbox init${namedEnv ? ` --env ${named}` : ""}\`, or add it in Console → Auth settings for ${envr.name}.` });
-        // Sign-up settings always come from the default environment.
-        const defaultEnv = pickEnvironment(environments);
-        const signupSettings = defaultEnv.id === envr.id ? settings : await getAuthSettings(session, defaultEnv);
-        add(signupSettings.allow_self_signup
-          ? { name: "sign-up", status: "pass", message: "self-service sign-up is on" }
-          : { name: "sign-up", status: "warn", message: "sign-up is invitation-only", hint: "Fine for dev. Turn on self-service sign-up in the console if new users should register." });
+        // Redirect domains and sign-up only matter where users sign in.
+        const settings = frontend ? await getAuthSettings(session, envr) : null;
+        if (settings) {
+          const host = new URL(env.get("APP_ORIGIN") ?? "http://localhost:3000").hostname;
+          const domains = settings.allowed_redirect_domains ?? [];
+          add(domains.includes(host)
+            ? { name: "redirect domain", status: "pass", message: `${host} allowed in ${envr.name}` }
+            : { name: "redirect domain", status: "fail", message: `${host} is not an allowed redirect domain of ${envr.name}`, hint: `Run \`userbox init${namedEnv ? ` --env ${named}` : ""}\`, or add it in Console → Auth settings for ${envr.name}.` });
+          // Sign-up settings always come from the default environment.
+          const defaultEnv = pickEnvironment(environments);
+          const signupSettings = defaultEnv.id === envr.id ? settings : await getAuthSettings(session, defaultEnv);
+          add(signupSettings.allow_self_signup
+            ? { name: "sign-up", status: "pass", message: "self-service sign-up is on" }
+            : { name: "sign-up", status: "warn", message: "sign-up is invitation-only", hint: "Fine for dev. Turn on self-service sign-up in the console if new users should register." });
+        }
 
         if (flags.goLive) {
           const prod = environments.find((e) => e.type === "production");
@@ -276,7 +363,7 @@ export async function doctor(flags: Flags, out: Output): Promise<number> {
             add({ name: "go-live", status: "skip", message: "the tenant has no production environment" });
             goLive = { environment: null, ready: false };
           } else {
-            const prodSettings = prod.id === envr.id ? settings : await getAuthSettings(session, prod);
+            const prodSettings = settings && prod.id === envr.id ? settings : await getAuthSettings(session, prod);
             const found = goLiveChecks(prod, prodSettings.allowed_redirect_domains ?? [], await listWorkspaces(session, prod), namedEnv);
             for (const c of found) add(c);
             goLive = { environment: { id: prod.id, name: prod.name }, ready: found.every((c) => c.status === "pass") };

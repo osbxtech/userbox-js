@@ -40,6 +40,8 @@ Zero runtime dependencies. The SDK uses the global `fetch`, `URL`, `Headers` and
 
 Mint an API key via `POST /v1/api-keys` or via the console. The plaintext key is shown exactly once at creation — store it in a secret manager.
 
+`npx @userbox/cli init` creates a key with `access:check`, `memberships:read`, `workspaces:read` and `users:read` (CLI `0.1.0-alpha.8` and later; older versions left out `users:read`), and `npx @userbox/cli doctor` lists which of them a key holds. **A key's scopes cannot be changed after it is created**: the API can only rename a key. If `getUser()` throws `UserboxAuthError` (403) because the key lacks `users:read`, create a new key — `npx @userbox/cli init --force` or the console — and revoke the old one.
+
 ---
 
 ## First call

@@ -17,7 +17,7 @@ Commands
   login              Log in as a tenant admin (interactive, human only)
   logout             Forget the local login
   whoami             Show the current login
-  init               Set up this Next.js app: env, API key, SDKs, auth files
+  init               Set up this app: env, API key, SDKs, auth files
   apply              Sync userbox.yaml (permissions and roles) to the environment
   dev seed           Create a dev workspace with an admin and a member user
   doctor             Check this app's Userbox setup (--go-live: before launch)
@@ -36,6 +36,13 @@ Options
   --workspaces-write init: let the API key create workspaces (scope
                      workspaces:write), for a backend that creates a
                      workspace per customer with createWorkspace()
+  --backend-only     init, doctor: this project is only the API (e.g. a
+                     Fastify server): API key and @userbox/node, no React
+                     SDK, no auth files, no redirect domain. A project with
+                     no frontend framework is treated this way already
+  --frontend-only    init, doctor: this Next.js app calls no Userbox API from
+                     its own server (a separate backend does): React SDK,
+                     auth files and redirect domain, no API key
   --go-live          doctor: also check the production environment for
                      localhost redirect domains and the dev workspace
   --api-url <url>    login: the Userbox API (default https://api.test.userbox.app)
@@ -58,6 +65,10 @@ export interface Flags {
   goLive: boolean;
   /** `--workspaces-write`: init adds the `workspaces:write` scope to the API key. */
   workspacesWrite: boolean;
+  /** `--backend-only`: init/doctor treat the project as the API side only. */
+  backendOnly?: boolean;
+  /** `--frontend-only`: init/doctor treat the project as the Next.js side only. */
+  frontendOnly?: boolean;
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -76,6 +87,8 @@ async function main(argv: string[]): Promise<number> {
       env: { type: "string" },
       "go-live": { type: "boolean", default: false },
       "workspaces-write": { type: "boolean", default: false },
+      "backend-only": { type: "boolean", default: false },
+      "frontend-only": { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
       version: { type: "boolean", short: "v", default: false },
     },
@@ -91,6 +104,8 @@ async function main(argv: string[]): Promise<number> {
     env: values.env,
     goLive: values["go-live"],
     workspacesWrite: values["workspaces-write"],
+    backendOnly: values["backend-only"],
+    frontendOnly: values["frontend-only"],
   };
   if (values.version) {
     process.stdout.write(`${VERSION}\n`);
