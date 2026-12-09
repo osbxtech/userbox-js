@@ -1,0 +1,5 @@
+---
+"@userbox/react": minor
+---
+
+`useSession()` returns `getToken()`: a valid access token for calling your own API (`Authorization: Bearer ${await getToken()}`), refreshed first when it expires within 30 seconds (or always, with `{ forceRefresh: true }`), with concurrent calls sharing one refresh; `null` when signed out. `signIn()` / `signUp()` remember the page where sign-in started (or a `redirectTo` path) and `<UserboxCallback>` passes it to `onSuccess(session, { redirectTo })`; without `onSuccess`, cookie mode navigates there. `redirectTo` must be a same-origin path starting with a single `/`, and is checked again when read. `<UserboxCallback>` reports a page with nothing to complete (no sign-in result in the URL) through `onError`, or `console.warn` without one, instead of doing nothing. `createRefreshHandler()` answers a request without a refresh cookie with 200 `{ signed_in: false }` instead of 401 `NO_REFRESH_COOKIE`, and the provider reads it as signed out without `onError` or `onSessionExpired`, so a signed-out visitor no longer sees a 401 in the browser console; memory mode skips the refresh request when it holds no refresh token.

@@ -154,7 +154,7 @@ export async function request<T>(args: RequestArgs<T>): Promise<T> {
     throw errorForStatus({ status, code: contract.code, message: contract.message }, body);
   }
 
-  throw errorForStatus({ status, code: "UNKNOWN_ERROR", message: statusMessage(status, response.statusText) });
+  throw errorForStatus({ status, code: "UNKNOWN_ERROR", message: statusMessage(status, response.statusText) }, body);
 }
 
 /**

@@ -18,6 +18,7 @@ import {
 import { createSessionStore, type SessionStore } from "../core/session-store";
 import {
   UserboxContext,
+  type GetToken,
   type ProviderConfigInternal,
   type ProviderContextValue,
 } from "./context";
@@ -45,6 +46,9 @@ export type UserboxProviderProps = {
 
 const DEFAULT_REFRESH_THRESHOLD_PCT = 0.2;
 const DEFAULT_PROACTIVE_SKEW_MS = 5_000;
+// getToken() refreshes a token that expires sooner than this, so it is still
+// valid when your API verifies it.
+const GET_TOKEN_MIN_VALIDITY_MS = 30_000;
 
 function validateConfig(props: UserboxProviderProps): ProviderConfigInternal {
   if (typeof props.tenantSlug !== "string" || props.tenantSlug.length === 0) {
@@ -280,6 +284,15 @@ export const UserboxProvider: React.FC<UserboxProviderProps> = (props) => {
     [config.tokenStorage],
   );
 
+  const getToken: GetToken = useCallback(
+    (options) =>
+      engineRef.current!.getAccessToken({
+        minValidityMs: GET_TOKEN_MIN_VALIDITY_MS,
+        forceRefresh: options?.forceRefresh === true,
+      }),
+    [],
+  );
+
   const navigate = useCallback((url: string) => {
     if (typeof window !== "undefined") {
       window.location.href = url;
@@ -295,6 +308,7 @@ export const UserboxProvider: React.FC<UserboxProviderProps> = (props) => {
           ? sessionStoreRef.current?.getRefreshToken() ?? null
           : null;
       // Step 1: clear in-memory state immediately.
+      engine.endSession();
       sessionStoreRef.current?.setRefreshToken(null);
       cacheRef.current.clear();
       setState((s) => ({
@@ -366,6 +380,7 @@ export const UserboxProvider: React.FC<UserboxProviderProps> = (props) => {
       signOut,
       config,
       refreshEngine: engineRef.current!,
+      getToken,
       adoptCallbackSession,
     }),
     [
@@ -376,6 +391,7 @@ export const UserboxProvider: React.FC<UserboxProviderProps> = (props) => {
       navigate,
       signOut,
       config,
+      getToken,
       adoptCallbackSession,
     ],
   );

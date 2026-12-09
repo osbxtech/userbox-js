@@ -63,6 +63,37 @@ function DeleteButton({ workspaceId }: { workspaceId: string }) {
 }
 ```
 
+## Calling your own API: `getToken()`
+
+A frontend that calls a separate API (for example a Fastify server that
+authorizes with `@userbox/node` `verifyRequest()`) sends the access token as a
+Bearer token. Get it from `useSession().getToken()` right before each call:
+
+```tsx
+import { useSession } from "@userbox/react";
+
+function Orders() {
+  const { getToken } = useSession();
+
+  async function load() {
+    const token = await getToken();
+    if (!token) return; // signed out
+    const res = await fetch("https://api.example.com/orders", {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    // On a 401 from your API, retry once with: await getToken({ forceRefresh: true })
+  }
+  // …
+}
+```
+
+`getToken()` resolves to a token that is valid for at least 30 more seconds:
+it refreshes first when the token is expired or about to expire, and
+concurrent calls share one refresh. It resolves to `null` when the user is
+signed out. The function is stable across renders, so it can go in effect
+dependencies. `useAccessToken()` still returns the current token synchronously,
+without refreshing it.
+
 ## Storage-strategy decision matrix
 
 | Strategy | Where refresh token lives | Requires tenant backend? | Survives hard refresh? | Recommended for |
@@ -112,7 +143,9 @@ What it does:
   Path=/api/auth; Max-Age=604800`, plus `Secure` when `appOrigin` is `https:`.
 - `{}`: exchanges the cookie at `POST /v1/auth/refresh`, stores the rotated
   refresh token (they are single-use) and returns only
-  `{ access_token, expires_in }`. No cookie → 401 `NO_REFRESH_COOKIE`. A token
+  `{ access_token, expires_in }`. No cookie (a signed-out visitor) → 200
+  `{ signed_in: false }`, which the provider reads as signed out, so the browser
+  console shows no 401 (before `1.0.0-alpha.7`: 401 `NO_REFRESH_COOKIE`). A token
   Userbox rejects clears the cookie (401 `REFRESH_REJECTED`); a network or
   5xx error keeps it (502 `UPSTREAM_UNAVAILABLE`).
 - `{ action: "logout" }`: revokes the refresh token upstream with the caller's
@@ -192,16 +225,45 @@ The exported TypeScript types are the authoritative reference. Quick
 reference:
 
 - `<UserboxProvider>` — mount once at the root; configures the SDK.
-- `useSession()` — discriminated union; `{ isLoaded, isSignedIn, user }`.
+- `useSession()` — discriminated union; `{ isLoaded, isSignedIn, user }`, plus
+  `getToken()` (see above).
 - `usePermissions(workspaceId)` — `ReadonlySet<string>`, one fetch per workspace.
 - `usePermission(workspaceId, key)` — synchronous boolean derivation. **UI hints only.**
 - `useSignIn() / useSignUp()` — navigate to the hosted auth surface.
+  Options: `returnTo` (absolute URL of the page with `<UserboxCallback>`,
+  default the current page) and `redirectTo` (where to go once signed in: a
+  path on this app such as `/cart?step=2`, default the page where sign-in
+  started). `redirectTo` must start with a single `/`; anything else (an
+  absolute URL, `//host`) throws `misconfigured("redirectTo")`, so it cannot
+  send users off your app.
 - `useSignOut()` — clears in-memory state + calls `/v1/auth/logout`.
 - `<UserboxCallback>` — consumes credentials from the URL fragment. With
   `tokenStorage="cookie"`, `onSuccess` fires only after the tenant backend has
   set the refresh cookie (the `init` request); if that request fails, `onError`
-  fires instead. Navigate from `onSuccess`. Before `1.0.0-alpha.3`, the app
-  could stay signed out after hosted sign-in until a reload.
+  fires instead. `onSuccess(session, { redirectTo })` receives the page to
+  return to (see `useSignIn()`); navigate there with your router. Without
+  `onSuccess`, cookie mode navigates to `redirectTo` itself; memory mode stays
+  put, because a full page load would drop the in-memory session. Reached with
+  nothing to complete (no sign-in result in the URL), it reports a
+  `missing_credentials` error starting with "Nothing to complete" through
+  `onError`; without `onError`, errors are logged with `console.warn`.
+
+  ```tsx
+  // app/auth/callback/page.tsx
+  "use client";
+  import { useRouter } from "next/navigation";
+  import { UserboxCallback } from "@userbox/react";
+
+  export default function Callback() {
+    const router = useRouter();
+    return (
+      <UserboxCallback
+        onSuccess={(_session, { redirectTo }) => router.replace(redirectTo)}
+        onError={(err) => console.error(err.message)}
+      />
+    );
+  }
+  ```
 - `createRefreshHandler(config?)` from `@userbox/react/nextjs` — the cookie-mode
   refresh route: `export const { POST } = createRefreshHandler();`.
 - `userboxMiddleware(config)` + `getUnverifiedSession()` from `@userbox/react/nextjs`

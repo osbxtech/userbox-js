@@ -30,9 +30,10 @@ Options
   --skip-install     init: do not install the SDKs
   --env <name>       init, apply, dev seed: target this environment (slug,
                      name or type, e.g. development) instead of the default
-                     one, which is production for a new tenant. The redirect
-                     domain always goes to the default environment: hosted
-                     sign-in reads only that one for now
+                     one, which is production for a new tenant. init adds
+                     the redirect domain to that environment too and writes
+                     its slug to NEXT_PUBLIC_USERBOX_ENVIRONMENT, so hosted
+                     sign-in checks that environment's redirect domains
   --workspaces-write init: let the API key create workspaces (scope
                      workspaces:write), for a backend that creates a
                      workspace per customer with createWorkspace()

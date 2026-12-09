@@ -8,6 +8,8 @@ export {
   UserboxServerError,
   UserboxNetworkError,
   UserboxConfigError,
+  UserboxValidationError,
+  type ValidationIssue,
 } from "./errors";
 export {
   verifyRequest,

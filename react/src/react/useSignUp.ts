@@ -1,9 +1,7 @@
 import { useCallback, useContext } from "react";
 import { UserboxContext } from "./context";
-import { assertValidReturnTo, buildAuthSurfaceUrl } from "../core/redirect";
-import { issueNonce } from "../core/state-nonce";
 import { misconfigured } from "../core/errors";
-import type { SignInOptions } from "./useSignIn";
+import { startAuthFlow, type SignInOptions } from "./auth-flow";
 
 export function useSignUp(): { signUp: (opts?: SignInOptions) => void } {
   const ctx = useContext(UserboxContext);
@@ -15,24 +13,7 @@ export function useSignUp(): { signUp: (opts?: SignInOptions) => void } {
   }
 
   const signUp = useCallback(
-    (opts?: SignInOptions) => {
-      const returnTo =
-        opts?.returnTo ??
-        (typeof window !== "undefined" ? window.location.href : "/");
-      assertValidReturnTo(returnTo);
-      const { flowId, nonce } = issueNonce();
-      const url = buildAuthSurfaceUrl({
-        tenantSlug: ctx.config.tenantSlug,
-        baseUrl: ctx.config.baseUrl,
-        baseAuthUrl: ctx.config.baseAuthUrl,
-        environment: ctx.config.environment,
-        path: "/signup",
-        returnTo,
-        state: nonce,
-        flowId,
-      });
-      ctx.navigate(url);
-    },
+    (opts?: SignInOptions) => startAuthFlow(ctx, "/signup", opts),
     [ctx],
   );
 
