@@ -175,6 +175,14 @@ describe("scaffold", () => {
     expect(second.skipped).toHaveLength(4);
   });
 
+  it("sends the callback page to the page where sign-in started", () => {
+    const root = nextApp();
+    scaffold(detectNextProject(root));
+    const callback = readFileSync(join(root, "app/auth/callback/page.tsx"), "utf8");
+    expect(callback).toContain("onSuccess={(_s, { redirectTo }) => router.replace(redirectTo)}");
+    expect(callback).not.toContain('router.replace("/")');
+  });
+
   it("prints where to wrap when the layout is too unusual to edit", () => {
     const root = nextApp();
     writeFileSync(join(root, "app", "layout.tsx"), "export default function L({ children }) { return <Document>{children}</Document>; }\n");

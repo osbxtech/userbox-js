@@ -42,7 +42,7 @@ import { UserboxCallback } from "@userbox/react";
 
 export default function Callback() {
   const router = useRouter();
-  return <UserboxCallback onSuccess={() => router.replace("/")} onError={(e) => console.error(e.message)} />;
+  return <UserboxCallback onSuccess={(_s, { redirectTo }) => router.replace(redirectTo)} onError={(e) => console.error(e.message)} />;
 }
 `;
 
