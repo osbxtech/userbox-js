@@ -299,7 +299,7 @@ The SDK does not retry, back off, or rate-limit. One method call ⇒ one fetch �
 
 ## JWT-bearing client
 
-`getAuditLogs(...)` is administrator-grade. The platform endpoint accepts JWTs only — any API-key caller receives `403 INSUFFICIENT_SCOPE`. Pass the JWT in the `apiKey` slot:
+`getAuditLogs(...)` is administrator-grade. The platform endpoint accepts JWTs only — any API-key caller receives `403 CONSOLE_SESSION_REQUIRED`. Pass the JWT in the `apiKey` slot:
 
 ```ts
 const adminClient = new UserboxClient({
